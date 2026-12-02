@@ -116,6 +116,21 @@ void app_main(void)
             continue;
         }
 
+        if (frame % 16 == 8) {
+            static const char digits[] = "0123456789abcdef";
+            char row[2 * IMAGE_WIDTH + 1];
+            puts("ARUCO_IMAGE_START");
+            for (int y = 0; y < IMAGE_HEIGHT; ++y) {
+                for (int x = 0; x < IMAGE_WIDTH; ++x) {
+                    unsigned v = buffer->buf[y * IMAGE_WIDTH + x];
+                    row[2 * x] = digits[v >> 4];
+                    row[2 * x + 1] = digits[v & 15];
+                }
+                row[2 * IMAGE_WIDTH] = 0;
+                puts(row);
+            }
+            puts("ARUCO_IMAGE_END");
+        }
         image_u8_t image = {
             .width = IMAGE_WIDTH, .height = IMAGE_HEIGHT,
             .stride = IMAGE_WIDTH, .buf = buffer->buf,
