@@ -18,6 +18,10 @@ AJUSTES_ROBOT = (
     ("Pulso máximo de giro (ms)", 20, 150, 5),
     ("Pausa para volver a mirar (ms)", 80, 2000, 20),
 )
+AJUSTES_PWM = (
+    ("Potencia de avance (%)", 0, 100, 5),
+    ("Potencia de giro (%)", 0, 100, 5),
+)
 
 
 class Visor:
@@ -36,6 +40,7 @@ class Visor:
         self.photo_deadline = 0
         self.connection_note = "Desconectado"
         self.robot_config = None
+        self.robot_pwm = None
         self.robot_request = None
         self.robot_deadline = 0
 
@@ -105,15 +110,25 @@ class Visor:
         self.robot_tab = ttk.Frame(self.tabs, padding=12)
         self.tabs.add(self.robot_tab, text="Robot")
         self.robot_values = [tk.StringVar() for _ in AJUSTES_ROBOT]
+        self.pwm_values = [tk.StringVar() for _ in AJUSTES_PWM]
+        self.pwm_enabled = tk.BooleanVar(value=False)
         self.robot_inputs = []
-        for row, ((label, low, high, step), value) in enumerate(zip(AJUSTES_ROBOT, self.robot_values)):
+        self.pwm_inputs = []
+        settings = AJUSTES_ROBOT + AJUSTES_PWM
+        for row, ((label, low, high, step), value) in enumerate(zip(settings, self.robot_values + self.pwm_values)):
             ttk.Label(self.robot_tab, text=label).grid(row=row, column=0, sticky="w", pady=3)
             field = ttk.Spinbox(self.robot_tab, from_=low, to=high, increment=step, width=7, textvariable=value)
             field.grid(row=row, column=1, sticky="w", padx=(8, 0), pady=3)
-            self.robot_inputs.append(field)
+            group = self.robot_inputs if row < len(AJUSTES_ROBOT) else self.pwm_inputs
+            group.append(field)
+
+        row = len(settings)
+        self.pwm_check = ttk.Checkbutton(self.robot_tab, text="Activar PWM en D9/D10 con la ranura microSD vacía",
+                                         variable=self.pwm_enabled)
+        self.pwm_check.grid(row=row, columnspan=2, sticky="w", pady=(6, 0))
 
         buttons = ttk.Frame(self.robot_tab)
-        buttons.grid(row=3, columnspan=2, sticky="w", pady=(8, 5))
+        buttons.grid(row=row + 1, columnspan=2, sticky="w", pady=(8, 5))
         self.robot_read = ttk.Button(buttons, text="Leer de la placa", command=lambda: self.send_robot("estado"))
         self.robot_read.pack(side="left")
         self.robot_save = ttk.Button(buttons, text="Guardar en la placa", command=self.save_robot)
@@ -122,7 +137,7 @@ class Visor:
         self.robot_pause.pack(side="left")
 
         tests = ttk.LabelFrame(self.robot_tab, text="Probar un pulso con el seguimiento pausado", padding=6)
-        tests.grid(row=4, columnspan=2, sticky="w", pady=4)
+        tests.grid(row=row + 2, columnspan=2, sticky="w", pady=4)
         self.robot_tests = []
         for label, movement in (("Avance", "avance"), ("Izquierda", "izq"), ("Derecha", "der")):
             button = ttk.Button(tests, text=label,
@@ -131,9 +146,9 @@ class Visor:
             self.robot_tests.append(button)
 
         self.robot_note = ttk.Label(self.robot_tab, text="Conecta la XIAO con el firmware del robot.", wraplength=460)
-        self.robot_note.grid(row=5, columnspan=2, sticky="w", pady=(8, 4))
+        self.robot_note.grid(row=row + 3, columnspan=2, sticky="w", pady=(8, 4))
         self.robot_seen = ttk.Label(self.robot_tab)
-        self.robot_seen.grid(row=6, columnspan=2, sticky="w")
+        self.robot_seen.grid(row=row + 4, columnspan=2, sticky="w")
 
     def refresh_ports(self):
         devices = sorted(list_ports.comports())
@@ -155,6 +170,9 @@ class Visor:
         self.robot_read.configure(state="normal" if can_read_robot else "disabled")
         for widget in (*self.robot_inputs, self.robot_save, self.robot_pause):
             widget.configure(state="normal" if can_edit_robot else "disabled")
+        can_edit_pwm = can_edit_robot and self.robot_pwm is not None
+        for widget in (*self.pwm_inputs, self.pwm_check):
+            widget.configure(state="normal" if can_edit_pwm else "disabled")
         self.robot_pause.configure(text="Reanudar" if paused else "Pausar")
         for button in self.robot_tests:
             button.configure(state="normal" if can_edit_robot and paused else "disabled")
@@ -193,10 +211,11 @@ class Visor:
         self.fps = "—"
         self.mode_box.set("")
         self.connection_note = message
-        self.robot_config = self.robot_request = None
+        self.robot_config = self.robot_pwm = self.robot_request = None
         self.robot_deadline = 0
-        for value in self.robot_values:
+        for value in self.robot_values + self.pwm_values:
             value.set("")
+        self.pwm_enabled.set(False)
         self.robot_note.configure(text="Conecta la XIAO con el firmware del robot.")
         self.robot_seen.configure(text="")
         if self.photo_deadline:
@@ -245,8 +264,13 @@ class Visor:
         self.update_controls()
 
     def save_robot(self):
+        settings = AJUSTES_ROBOT
+        fields = self.robot_values
+        if self.robot_pwm is not None:
+            settings += AJUSTES_PWM
+            fields = fields + self.pwm_values
         numbers = []
-        for (label, low, high, _), field in zip(AJUSTES_ROBOT, self.robot_values):
+        for (label, low, high, _), field in zip(settings, fields):
             try:
                 value = int(field.get())
             except ValueError:
@@ -255,6 +279,8 @@ class Visor:
                 self.robot_note.configure(text=f"{label} debe estar entre {low} y {high}.")
                 return
             numbers.append(value)
+        if self.robot_pwm is not None:
+            numbers.append(int(self.pwm_enabled.get()))
         self.send_robot("robot ajustar " + " ".join(map(str, numbers)))
 
     def toggle_robot_pause(self):
@@ -284,7 +310,21 @@ class Visor:
                 self.tabs.select(self.robot_tab)
                 self.draw()
             mode = "Seguimiento pausado." if paused else "Seguimiento activo."
+            if self.robot_pwm is not None:
+                mode += " PWM activo." if self.robot_pwm[2] else " PWM desactivado."
             self.finish_robot_request(f"Ajuste guardado. {mode}" if request.startswith("robot ajustar ") else mode)
+        elif kind == "pwm":
+            try:
+                advance, turn, enabled = map(int, payload.split())
+            except ValueError:
+                return
+            if not (0 <= advance <= 100 and 0 <= turn <= 100 and enabled in (0, 1)):
+                return
+            self.robot_pwm = advance, turn, bool(enabled)
+            for field, value in zip(self.pwm_values, (advance, turn)):
+                field.set(value)
+            self.pwm_enabled.set(bool(enabled))
+            self.update_controls()
         elif kind == "vista" and self.robot_config is not None:
             parts = payload.split(maxsplit=2)
             if len(parts) == 3:
