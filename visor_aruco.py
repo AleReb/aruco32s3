@@ -104,7 +104,7 @@ class Visor:
         if preferred:
             self.toggle_port()
         root.protocol("WM_DELETE_WINDOW", self.close)
-        root.after(30, self.poll)
+        self.poll_timer = root.after(30, self.poll)
 
     def build_robot_tab(self):
         self.robot_tab = ttk.Frame(self.tabs, padding=12)
@@ -224,6 +224,7 @@ class Visor:
         self.draw()
 
     def close(self):
+        self.root.after_cancel(self.poll_timer)
         if self.port is not None:
             self.port.close()
         self.root.destroy()
@@ -486,7 +487,7 @@ class Visor:
             changed = True
         if changed:
             self.draw()
-        self.root.after(30, self.poll)
+        self.poll_timer = self.root.after(30, self.poll)
 
     def draw(self):
         c = self.canvas
