@@ -5,6 +5,7 @@
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "esp_camera.h"
+#include "photo.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_pthread.h"
@@ -35,6 +36,7 @@ static const camera_mode_t modes[] = {
 };
 static const camera_mode_t *active_mode;
 static bool detailed;
+static bool photo_requested, copy_to_sd;
 typedef struct {
     int64_t detect_us;
     unsigned frames;
@@ -58,14 +60,18 @@ static const camera_config_t camera_config = {
     .grab_mode = CAMERA_GRAB_WHEN_EMPTY,
 };
 
-static void print_detection(const apriltag_detection_t *detection, unsigned frame)
+static void report_detection(const apriltag_detection_t *detection, unsigned frame, image_u8_t *photo)
 {
     marker_pose_t pose;
     bool valid = marker_pose(detection, &active_mode->intrinsics, marker_side_mm, detailed, &pose);
+    if (photo) {
+        mark_photo(photo, detection, valid ? pose.xyz[2] : NAN);
+    }
     printf("{\"frame\":%u,\"id\":%d,\"margin\":%.2f,\"hamming\":%d,"
-           "\"size_px\":[%u,%u],\"corners_px\":[",
+           "\"size_px\":[%u,%u],\"center_px\":[%.3f,%.3f],\"corners_px\":[",
            frame, detection->id, detection->decision_margin, detection->hamming,
-           (unsigned)resolution[active_mode->size].width, (unsigned)resolution[active_mode->size].height);
+           (unsigned)resolution[active_mode->size].width, (unsigned)resolution[active_mode->size].height,
+           detection->c[0], detection->c[1]);
     for (int i = 0; i < 4; ++i) {
         printf("%s[%.3f,%.3f]", i ? "," : "",
                detection->p[i][0], detection->p[i][1]);
@@ -149,6 +155,14 @@ static void handle_command(apriltag_detector_t *detector, const char *line)
                 return;
             }
         }
+    } else if (strcmp(line, "foto") == 0 || strcmp(line, "foto sd") == 0) {
+        if (active_mode) {
+            photo_requested = true;
+            copy_to_sd = strcmp(line, "foto sd") == 0;
+        } else {
+            puts("foto error cámara inactiva");
+        }
+        return;
     } else if (strcmp(line, "estado") == 0) {
         print_stats(&(frame_stats_t){0}, esp_timer_get_time() - stats_start_us);
         return;
@@ -157,7 +171,7 @@ static void handle_command(apriltag_detector_t *detector, const char *line)
         puts(line);
         return;
     }
-    puts("Comandos: res 160x120 | res 320x240 | estado | detalle on | detalle off");
+    puts("Comandos: res 160x120 | res 320x240 | estado | foto | foto sd | detalle on | detalle off");
 }
 
 static void poll_console(apriltag_detector_t *detector)
@@ -224,12 +238,15 @@ void app_main(void)
             last_report_us = now;
         }
         poll_console(detector);
+        bool take_photo = photo_requested;
+        photo_requested = false;
         if (!active_mode) {
             vTaskDelay(pdMS_TO_TICKS(50));
             continue;
         }
         camera_fb_t *buffer = esp_camera_fb_get();
         if (!buffer) {
+            if (take_photo) puts("foto error captura fallida");
             ESP_LOGW(TAG, "Falló la captura");
             vTaskDelay(pdMS_TO_TICKS(250));
             continue;
@@ -238,6 +255,7 @@ void app_main(void)
             buffer->width != resolution[active_mode->size].width ||
             buffer->height != resolution[active_mode->size].height ||
             buffer->len != buffer->width * buffer->height) {
+            if (take_photo) puts("foto error formato inesperado");
             ESP_LOGW(TAG, "Captura inesperada: %zux%zu, %zu bytes, formato %d",
                      buffer->width, buffer->height, buffer->len, buffer->format);
             esp_camera_fb_return(buffer);
@@ -258,10 +276,14 @@ void app_main(void)
             detections = apriltag_detector_detect(detector, &image);
         }
         int64_t detect_us = esp_timer_get_time() - start;
-        esp_camera_fb_return(buffer);
         if (!detections) {
+            esp_camera_fb_return(buffer);
+            if (take_photo) puts("foto error fallo de detección");
             ESP_LOGW(TAG, "Falló el detector");
             continue;
+        }
+        if (!take_photo) {
+            esp_camera_fb_return(buffer);
         }
         totals.detect_us += detect_us;
         ++totals.frames;
@@ -272,11 +294,15 @@ void app_main(void)
             apriltag_detection_t *detection;
             zarray_get(detections, i, &detection);
             if (detection->hamming == 0 || detection->decision_margin >= min_corrected_margin) {
-                print_detection(detection, frame);
+                report_detection(detection, frame, take_photo ? &image : NULL);
                 accepted = true;
             }
         }
         totals.with_id += accepted;
         apriltag_detections_destroy(detections);
+        if (take_photo) {
+            send_photo(buffer, frame, copy_to_sd);
+            esp_camera_fb_return(buffer);
+        }
     }
 }

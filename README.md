@@ -50,13 +50,15 @@ El firmware arranca en **320×240**, en escala de grises. Cada dos segundos env�
 | --- | --- |
 | `res 160x120` | Captura a 160×120 y busca contornos a 106×80 para reducir el trabajo por imagen. |
 | `res 320x240` | Captura a 320×240 y busca contornos a 160×120. Prueba este modo si cuesta leer un marcador lejano. |
+| `foto` | Envía una captura de la cámara al visor a la resolución activa. |
+| `foto sd` | Guarda además el mismo fotograma en la microSD de la XIAO Sense. |
 | `estado` | Muestra resolución, FPS del bucle completo, tiempo medio del detector en ms, fotogramas con algún ID, total procesado y cuadrados candidatos desde el último cambio de modo. |
 | `detalle on` | Refina la pose y añade XYZ, el error de reproyección y, si hay dos soluciones, su ambigüedad. |
 | `detalle off` | Vuelve a la salida compacta. |
 
 La resolución se cambia entre capturas y se restablece al reiniciar. Para comparar los modos, mantén el marcador a la misma distancia y con la misma luz. Consulta `estado` tras unos segundos en cada modo y compara tanto `fps` como la proporción `con_id / procesados`.
 
-Cada lectura envía una línea JSON con el fotograma, ID, margen, bits corregidos, tamaño de la imagen (`size_px`), cuatro esquinas ordenadas (`corners_px`) y profundidad del centro (`z_mm`). Una profundidad inválida se envía como `null`. El detector lee las celdas en la imagen original y permite corregir una celda en diccionarios con distancia de Hamming de al menos 3. `hamming` vale 0 para una coincidencia exacta y 1 para una lectura corregida. `margin` indica el contraste de los bits. Las coincidencias exactas se publican directamente. Una corrección de un bit requiere un margen mínimo de 20. En el OV3660, el firmware aplica la orientación vertical del [ejemplo de cámara de Espressif](https://github.com/espressif/arduino-esp32/blob/master/libraries/ESP32/examples/Camera/CameraWebServer/CameraWebServer.ino).
+Cada lectura envía una línea JSON con el fotograma, ID, margen, bits corregidos, tamaño de la imagen (`size_px`), centro en píxeles (`center_px`), cuatro esquinas ordenadas (`corners_px`) y profundidad del centro (`z_mm`). Una profundidad inválida se envía como `null`. El detector lee las celdas en la imagen original y permite corregir una celda en diccionarios con distancia de Hamming de al menos 3. `hamming` vale 0 para una coincidencia exacta y 1 para una lectura corregida. `margin` indica el contraste de los bits. Las coincidencias exactas se publican directamente. Una corrección de un bit requiere un margen mínimo de 20. En el OV3660, el firmware aplica la orientación vertical del [ejemplo de cámara de Espressif](https://github.com/espressif/arduino-esp32/blob/master/libraries/ESP32/examples/Camera/CameraWebServer/CameraWebServer.ino).
 
 En el resumen, `candidatos` cuenta los cuadriláteros encontrados y `con_id` cuenta los fotogramas con algún código reconocido. Para probar el recorrido completo, muestra a la cámara el marcador ID 17 enlazado arriba con su borde blanco visible.
 
@@ -65,8 +67,15 @@ En el resumen, `candidatos` cuenta los cuadriláteros encontrados y `con_id` cue
 Cierra el monitor serie del IDE. Desde la raíz del proyecto, abre el visor con Python 3, Tkinter y pySerial. En Debian o Raspberry Pi OS puedes instalar las dependencias con `sudo apt install python3-tk python3-serial`.
 
 ```sh
-python3 visor_aruco.py --puerto /dev/ttyACM0
+python3 visor_aruco.py
 ```
+
+Selecciona el **Puerto** y pulsa **Conectar**. La lista se actualiza al desplegarla. Para cambiar de placa, pulsa **Desconectar**. El visor intenta conectar al detectar la XIAO de Espressif. También puedes indicar el puerto al arrancar con `--puerto /dev/ttyACM0`.
+
+- **Resolución** cambia la captura entre 160×120 y 320×240.
+- **Serial** muestra las detecciones, los FPS y las respuestas de la placa. Los datos de imagen se muestran en la pestaña **Foto**.
+- **Tomar foto** muestra una captura en escala de grises de la cámara. Antes de transmitirla, el ESP32 dibuja el contorno y el centro de cada ArUco aceptado en ese mismo fotograma. La etiqueta muestra el ID, X e Y del centro en píxeles desde la esquina superior izquierda, y Z en milímetros. El PNG del visor y el PGM de la microSD incluyen las mismas marcas. El visor comprueba la integridad de la captura.
+- **Copiar a microSD** guarda la misma captura en formato PGM en la raíz de la tarjeta FAT de la XIAO, con nombres como `F0000001.PGM`. Activa la casilla antes de tomar la foto. El resultado aparece junto a la imagen. El firmware monta la tarjeta para la captura y la desmonta al finalizar. [Ranura microSD de la XIAO Sense](https://wiki.seeedstudio.com/es/xiao_esp32s3_sense_filesystem/)
 
 El visor dibuja cada marcador donde lo ve la cámara, usando sus cuatro esquinas. La arista amarilla indica su orientación. La etiqueta muestra el ID y Z en centímetros. Si se pierde una lectura, el dibujo caduca tras 1,5 segundos. Cierra la ventana para liberar el puerto.
 
@@ -82,8 +91,7 @@ bordes desde varios ángulos. Obtén `fx, fy, cx, cy` y los cinco coeficientes
 `k1, k2, p1, p2, k3` del modelo estándar de OpenCV. Copia los valores en `intrinsics` del modo correspondiente en `modes`,
 activa su campo `calibrated` y recompila. La calibración se puede
 obtener en una computadora una sola vez. La XIAO aplica esos parámetros
-durante todas las mediciones. Esta versión no incluye exportación de imágenes
-ni una herramienta de calibración.
+durante todas las mediciones. Puedes usar **Tomar foto** y **Guardar PNG** para reunir las imágenes del tablero.
 
 ## Enfoque y verificación
 
