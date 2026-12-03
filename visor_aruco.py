@@ -1,4 +1,4 @@
-"""Dibuja los ArUco detectados por la XIAO y su profundidad, por USB serie."""
+"""Muestra las detecciones de ArUco y calibra el robot seguidor por USB serie."""
 
 import argparse
 import binascii
@@ -11,6 +11,13 @@ from tkinter import filedialog, ttk
 
 import serial
 from serial.tools import list_ports
+
+
+AJUSTES_ROBOT = (
+    ("Pulso máximo de avance (ms)", 20, 240, 5),
+    ("Pulso máximo de giro (ms)", 20, 150, 5),
+    ("Pausa para volver a mirar (ms)", 80, 2000, 20),
+)
 
 
 class Visor:
@@ -28,6 +35,9 @@ class Visor:
         self.pixels = bytearray()
         self.photo_deadline = 0
         self.connection_note = "Desconectado"
+        self.robot_config = None
+        self.robot_request = None
+        self.robot_deadline = 0
 
         root.title("ArUco · cámara y profundidad")
         bar = ttk.Frame(root, padding=(6, 4))
@@ -68,6 +78,8 @@ class Visor:
         self.preview = tk.Label(self.photo_tab, bg="#101419")
         self.preview.pack(fill="both", expand=True)
 
+        self.build_robot_tab()
+
         console_tab = ttk.Frame(self.tabs)
         self.tabs.add(console_tab, text="Serial")
         scroll = ttk.Scrollbar(console_tab)
@@ -89,6 +101,40 @@ class Visor:
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(30, self.poll)
 
+    def build_robot_tab(self):
+        self.robot_tab = ttk.Frame(self.tabs, padding=12)
+        self.tabs.add(self.robot_tab, text="Robot")
+        self.robot_values = [tk.StringVar() for _ in AJUSTES_ROBOT]
+        self.robot_inputs = []
+        for row, ((label, low, high, step), value) in enumerate(zip(AJUSTES_ROBOT, self.robot_values)):
+            ttk.Label(self.robot_tab, text=label).grid(row=row, column=0, sticky="w", pady=3)
+            field = ttk.Spinbox(self.robot_tab, from_=low, to=high, increment=step, width=7, textvariable=value)
+            field.grid(row=row, column=1, sticky="w", padx=(8, 0), pady=3)
+            self.robot_inputs.append(field)
+
+        buttons = ttk.Frame(self.robot_tab)
+        buttons.grid(row=3, columnspan=2, sticky="w", pady=(8, 5))
+        self.robot_read = ttk.Button(buttons, text="Leer de la placa", command=lambda: self.send_robot("estado"))
+        self.robot_read.pack(side="left")
+        self.robot_save = ttk.Button(buttons, text="Guardar en la placa", command=self.save_robot)
+        self.robot_save.pack(side="left", padx=5)
+        self.robot_pause = ttk.Button(buttons, text="Pausar", command=self.toggle_robot_pause)
+        self.robot_pause.pack(side="left")
+
+        tests = ttk.LabelFrame(self.robot_tab, text="Probar un pulso con el seguimiento pausado", padding=6)
+        tests.grid(row=4, columnspan=2, sticky="w", pady=4)
+        self.robot_tests = []
+        for label, movement in (("Avance", "avance"), ("Izquierda", "izq"), ("Derecha", "der")):
+            button = ttk.Button(tests, text=label,
+                                command=lambda direction=movement: self.send_robot(f"robot probar {direction}"))
+            button.pack(side="left", padx=3)
+            self.robot_tests.append(button)
+
+        self.robot_note = ttk.Label(self.robot_tab, text="Conecta la XIAO con el firmware del robot.", wraplength=460)
+        self.robot_note.grid(row=5, columnspan=2, sticky="w", pady=(8, 4))
+        self.robot_seen = ttk.Label(self.robot_tab)
+        self.robot_seen.grid(row=6, columnspan=2, sticky="w")
+
     def refresh_ports(self):
         devices = sorted(list_ports.comports())
         self.port_box.configure(values=[p.device for p in devices])
@@ -99,9 +145,19 @@ class Visor:
         self.connect_button.configure(text="Desconectar" if connected else "Conectar")
         self.port_box.configure(state="disabled" if connected else "normal")
         ready = connected and not self.photo_deadline
-        self.mode_box.configure(state="readonly" if ready else "disabled")
-        self.take_button.configure(state="normal" if ready else "disabled")
-        self.sd_check.configure(state="normal" if ready else "disabled")
+        camera_ready = ready and self.robot_config is None
+        self.mode_box.configure(state="readonly" if camera_ready else "disabled")
+        self.take_button.configure(state="normal" if camera_ready else "disabled")
+        self.sd_check.configure(state="normal" if camera_ready else "disabled")
+        can_read_robot = ready and self.robot_request is None
+        can_edit_robot = can_read_robot and self.robot_config is not None
+        paused = self.robot_config is not None and self.robot_config[3]
+        self.robot_read.configure(state="normal" if can_read_robot else "disabled")
+        for widget in (*self.robot_inputs, self.robot_save, self.robot_pause):
+            widget.configure(state="normal" if can_edit_robot else "disabled")
+        self.robot_pause.configure(text="Reanudar" if paused else "Pausar")
+        for button in self.robot_tests:
+            button.configure(state="normal" if can_edit_robot and paused else "disabled")
 
     def toggle_port(self):
         if self.port is not None:
@@ -125,7 +181,7 @@ class Visor:
         self.mode_box.set("")
         self.update_controls()
         self.draw()
-        self.send("estado")
+        self.send_robot("estado")
 
     def disconnect(self, message):
         if self.port is not None:
@@ -137,6 +193,12 @@ class Visor:
         self.fps = "—"
         self.mode_box.set("")
         self.connection_note = message
+        self.robot_config = self.robot_request = None
+        self.robot_deadline = 0
+        for value in self.robot_values:
+            value.set("")
+        self.robot_note.configure(text="Conecta la XIAO con el firmware del robot.")
+        self.robot_seen.configure(text="")
         if self.photo_deadline:
             self.end_photo("Captura interrumpida por desconexión")
         self.update_controls()
@@ -168,6 +230,71 @@ class Visor:
             return False
         self.log("> " + command)
         return True
+
+    def send_robot(self, command):
+        if self.robot_request is None and self.send(command):
+            self.robot_request = command
+            self.robot_deadline = time.monotonic() + 3
+            self.robot_note.configure(text="Esperando respuesta de la placa…")
+            self.update_controls()
+
+    def finish_robot_request(self, message):
+        self.robot_request = None
+        self.robot_deadline = 0
+        self.robot_note.configure(text=message)
+        self.update_controls()
+
+    def save_robot(self):
+        numbers = []
+        for (label, low, high, _), field in zip(AJUSTES_ROBOT, self.robot_values):
+            try:
+                value = int(field.get())
+            except ValueError:
+                value = low - 1
+            if not low <= value <= high:
+                self.robot_note.configure(text=f"{label} debe estar entre {low} y {high}.")
+                return
+            numbers.append(value)
+        self.send_robot("robot ajustar " + " ".join(map(str, numbers)))
+
+    def toggle_robot_pause(self):
+        if self.robot_config is not None:
+            self.send_robot("robot seguir" if self.robot_config[3] else "robot pausa")
+
+    def receive_robot(self, line):
+        fields = line.decode(errors="replace").split(maxsplit=2)
+        if len(fields) != 3:
+            return
+        _, kind, payload = fields
+        request = self.robot_request or ""
+        if kind == "config":
+            try:
+                advance, turn, pause, paused = map(int, payload.split())
+            except ValueError:
+                return
+            if paused not in (0, 1):
+                return
+            first = self.robot_config is None
+            self.robot_config = advance, turn, pause, bool(paused)
+            if first or request == "estado" or request.startswith("robot ajustar "):
+                for field, value in zip(self.robot_values, self.robot_config[:3]):
+                    field.set(value)
+            if first:
+                self.mode_box.set("320x240")
+                self.tabs.select(self.robot_tab)
+                self.draw()
+            mode = "Seguimiento pausado." if paused else "Seguimiento activo."
+            self.finish_robot_request(f"Ajuste guardado. {mode}" if request.startswith("robot ajustar ") else mode)
+        elif kind == "vista" and self.robot_config is not None:
+            parts = payload.split(maxsplit=2)
+            if len(parts) == 3:
+                marker, side, motion = parts
+                subject = "Sin ArUco" if marker == "-1" else f"ArUco {marker} · lado {side} px"
+                self.robot_seen.configure(text=f"{subject} · {motion}")
+        elif kind == "prueba":
+            self.finish_robot_request(f"Pulso de prueba enviado · {payload}")
+        elif kind == "error":
+            self.finish_robot_request(payload)
 
     def change_mode(self, event=None):
         self.send("res " + self.mode_box.get())
@@ -253,6 +380,8 @@ class Visor:
                     self.size = width, height
                     self.markers.clear()
             self.fps = fields.get(b"fps", b"?").decode("ascii", errors="replace")
+            if self.robot_config is None and self.robot_request == "estado":
+                self.finish_robot_request("La placa tiene el firmware de cámara. Carga el del robot para calibrar el movimiento.")
             return True
         if not line.startswith(b"{"):
             return False
@@ -302,12 +431,16 @@ class Visor:
                 self.receive_photo(line)
                 continue
             self.log(line.decode(errors="replace"))
-            if line.startswith((b"foto ", b"Comandos:")):
+            if line.startswith(b"robot "):
+                self.receive_robot(line)
+            elif line.startswith((b"foto ", b"Comandos:")):
                 self.receive_photo(line)
             elif self.parse(line):
                 changed = True
         if self.photo_deadline and time.monotonic() >= self.photo_deadline:
             self.end_photo("Tiempo de espera agotado. Puedes volver a tomar la foto.")
+        if self.robot_deadline and time.monotonic() >= self.robot_deadline:
+            self.finish_robot_request("La placa no respondió. Puedes volver a leer el ajuste.")
         if self.markers and time.monotonic() - self.last_seen > 1.5:
             self.markers.clear()
             changed = True
@@ -336,8 +469,8 @@ class Visor:
             y = sum(py for px, py in vertices) / 4
             z = "Z sin medida" if depth is None else f"Z {'=' if calibrated else '≈'} {depth / 10:.1f} cm"
             c.create_text(x, y, text=f"ID {marker_id}\n{z}", fill="white", justify="center")
-        self.status.config(text=(f"{self.port.port}    ·    {iw} × {ih}    ·    {self.fps} FPS"
-                                 if self.port else self.connection_note))
+        details = "Robot seguidor" if self.robot_config else f"{iw} × {ih}    ·    {self.fps} FPS"
+        self.status.config(text=f"{self.port.port}    ·    {details}" if self.port else self.connection_note)
 
 
 def main():
