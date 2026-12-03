@@ -14,5 +14,5 @@ typedef struct {
 } marker_pose_t;
 
 bool marker_pose(const apriltag_detection_t *detection,
-                 const pose_intrinsics_t *camera, double side_mm,
+                 const pose_intrinsics_t *camera, double side_mm, bool refine,
                  marker_pose_t *result);

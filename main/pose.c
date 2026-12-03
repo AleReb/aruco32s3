@@ -70,7 +70,7 @@ static double reprojection_rms(const pose_intrinsics_t *camera,
 }
 
 bool marker_pose(const apriltag_detection_t *detection,
-                 const pose_intrinsics_t *camera, double side_mm,
+                 const pose_intrinsics_t *camera, double side_mm, bool refine,
                  marker_pose_t *result)
 {
     apriltag_detection_t corrected = *detection;
@@ -99,9 +99,13 @@ bool marker_pose(const apriltag_detection_t *detection,
         .fx = camera->fx, .fy = camera->fy, .cx = camera->cx, .cy = camera->cy,
     };
     apriltag_pose_t poses[2] = {0};
-    double error1, error2;
-    estimate_tag_pose_orthogonal_iteration(&info, &error1, &poses[0],
-                                          &error2, &poses[1], 50);
+    if (refine) {
+        double error1, error2;
+        estimate_tag_pose_orthogonal_iteration(&info, &error1, &poses[0],
+                                              &error2, &poses[1], 50);
+    } else {
+        estimate_pose_for_tag_homography(&info, &poses[0]);
+    }
     if (has_distortion) {
         matd_destroy(corrected.H);
     }

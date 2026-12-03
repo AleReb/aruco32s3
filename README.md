@@ -15,13 +15,16 @@ git -C components/apriltag/upstream fetch --depth 1 https://github.com/AprilRobo
 git -C components/apriltag/upstream checkout --detach FETCH_HEAD
 ```
 
-Desde la raíz del proyecto:
+En una copia nueva del proyecto, selecciona el chip una vez con `idf.py set-target esp32s3`. Para compilar, subir el firmware por USB serial y abrir el monitor, ejecuta estos comandos desde la raíz del proyecto.
 
 ```sh
-idf.py set-target esp32s3
+. ~/esp/esp-idf/export.sh
 idf.py build
-idf.py -p /dev/ttyACM0 flash monitor
+(cd build && python -m esptool --chip esp32s3 -p /dev/ttyACM0 -b 115200 --no-stub --after hard_reset write_flash @flash_args)
+idf.py -p /dev/ttyACM0 monitor
 ```
+
+La carga usa el cargador ROM del ESP32-S3 y las direcciones generadas al compilar. En el monitor, escribe `estado` y pulsa Enter para verificar el arranque. Sal con **Ctrl+]**.
 
 La revisión indicada incluye `aruco/tagAruco4x4_50.c`. ESP-IDF descarga
 `esp32-camera` mediante el gestor de componentes. Sustituye `/dev/ttyACM0` por el puerto de tu placa.
@@ -32,49 +35,59 @@ Abre uno de los marcadores de prueba incluidos, de la familia `DICT_4X4_50`:
 [ID 1](marcadores/aruco-4x4-50-id-1.svg) o
 [ID 17](marcadores/aruco-4x4-50-id-17.svg).
 Puedes mostrarlo en pantalla para comprobar el ID o imprimirlo al 100 %.
-El cuadrado negro mide 60 mm en el SVG. Para activar XYZ, mide el lado
-real de la copia impresa y conserva el margen blanco alrededor. Para otro diccionario que exista en el directorio
+El lado exterior del cuadrado negro de los SVG mide 20 mm al imprimir a tamaño real. Comprueba la medida con una regla y conserva el margen blanco alrededor. Para otro diccionario que exista en el directorio
 `aruco/` de AprilTag 3, configura la familia al compilar:
 
 ```sh
 idf.py -D ARUCO_FAMILY=tagAruco5x5_100 build
 ```
 
-Cada detección emite una línea JSON con `frame`, `id`, `margin` y las cuatro
-`corners_px` en píxeles. Sus índices mantienen el orden propio de AprilTag.
-El monitor también muestra el PID del sensor y un resumen de FPS, detecciones, tiempo medio del detector y memoria cada cinco segundos.
+## Control por USB serial
 
-## Activar XYZ antes de calibrar
+El firmware arranca en **320×240**, en escala de grises. Cada dos segundos envía por serial los FPS recientes y las estadísticas del intervalo, incluso cuando no ve ningún ID. En `idf.py monitor`, escribe un comando y pulsa **Enter**. La placa responde por el mismo puerto.
 
-En `main/main.c`, cambia `marker_side_mm` al lado exterior del cuadrado negro
-medido en milímetros. Usa marcadores del mismo tamaño cuando detectes varios.
-Con el valor inicial de cero solo se reportan ID y esquinas.
+| Comando | Efecto |
+| --- | --- |
+| `res 160x120` | Captura a 160×120 y busca contornos a 106×80 para reducir el trabajo por imagen. |
+| `res 320x240` | Captura a 320×240 y busca contornos a 160×120. Prueba este modo si cuesta leer un marcador lejano. |
+| `estado` | Muestra resolución, FPS del bucle completo, tiempo medio del detector en ms, fotogramas con algún ID, total procesado y cuadrados candidatos desde el último cambio de modo. |
+| `detalle on` | Refina la pose y añade XYZ, el error de reproyección y, si hay dos soluciones, su ambigüedad. |
+| `detalle off` | Vuelve a la salida compacta. |
 
-La focal inicial de 120 px es un valor provisional. Con el tamaño activado,
-el firmware agrega `xyz_mm`, `pose: "estimada"` y `rms_px`. X crece hacia
-la derecha de la imagen, Y hacia abajo y Z hacia adelante desde la cámara.
-Un RMS bajo indica que la pose encaja con las esquinas detectadas. Para medir
-exactitud en milímetros, compara contra distancias físicas conocidas.
+La resolución se cambia entre capturas y se restablece al reiniciar. Para comparar los modos, mantén el marcador a la misma distancia y con la misma luz. Consulta `estado` tras unos segundos en cada modo y compara tanto `fps` como la proporción `con_id / procesados`.
+
+Cada lectura envía una línea JSON con el fotograma, ID, margen, bits corregidos, tamaño de la imagen (`size_px`), cuatro esquinas ordenadas (`corners_px`) y profundidad del centro (`z_mm`). Una profundidad inválida se envía como `null`. El detector lee las celdas en la imagen original y permite corregir una celda en diccionarios con distancia de Hamming de al menos 3. `hamming` vale 0 para una coincidencia exacta y 1 para una lectura corregida. `margin` indica el contraste de los bits. Las coincidencias exactas se publican directamente. Una corrección de un bit requiere un margen mínimo de 20. En el OV3660, el firmware aplica la orientación vertical del [ejemplo de cámara de Espressif](https://github.com/espressif/arduino-esp32/blob/master/libraries/ESP32/examples/Camera/CameraWebServer/CameraWebServer.ino).
+
+En el resumen, `candidatos` cuenta los cuadriláteros encontrados y `con_id` cuenta los fotogramas con algún código reconocido. Para probar el recorrido completo, muestra a la cámara el marcador ID 17 enlazado arriba con su borde blanco visible.
+
+## Visor en Python y profundidad
+
+Cierra el monitor serie del IDE. Desde la raíz del proyecto, abre el visor con Python 3, Tkinter y pySerial. En Debian o Raspberry Pi OS puedes instalar las dependencias con `sudo apt install python3-tk python3-serial`.
+
+```sh
+python3 visor_aruco.py --puerto /dev/ttyACM0
+```
+
+El visor dibuja cada marcador donde lo ve la cámara, usando sus cuatro esquinas. La arista amarilla indica su orientación. La etiqueta muestra el ID y Z en centímetros. Si se pierde una lectura, el dibujo caduca tras 1,5 segundos. Cierra la ventana para liberar el puerto.
+
+El firmware calcula Z a partir de la homografía, las focales del modo activo y los **20 mm de lado exterior del borde negro**. Z mide la profundidad del centro sobre el eje óptico de la cámara. Los márgenes blancos quedan fuera del tamaño físico. Si muestras un marcador en pantalla, ajusta el zoom y mide el cuadrado negro con una regla. Para otros tamaños, cambia `marker_side_mm` en `main/main.c`.
+
+Las focales iniciales de 120 y 240 px son provisionales. El visor marca esa profundidad con ≈. Con `detalle on` se refina la pose y se transmite también `xyz_mm` (X hacia la derecha, Y hacia abajo, Z hacia adelante) y `rms_px`. Para comprobar la exactitud en milímetros, compara con distancias físicas conocidas.
 
 ## Calibrar después
 
 Captura imágenes de un tablero ChArUco con la misma XIAO y con la misma
 resolución, orientación y modo de sensor usados para medir. Cubre centro y
 bordes desde varios ángulos. Obtén `fx, fy, cx, cy` y los cinco coeficientes
-`k1, k2, p1, p2, k3` del modelo estándar de OpenCV. Copia los valores en
-`intrinsics`, pon `calibrated = true` y recompila. La calibración se puede
+`k1, k2, p1, p2, k3` del modelo estándar de OpenCV. Copia los valores en `intrinsics` del modo correspondiente en `modes`,
+activa su campo `calibrated` y recompila. La calibración se puede
 obtener en una computadora una sola vez. La XIAO aplica esos parámetros
 durante todas las mediciones. Esta versión no incluye exportación de imágenes
 ni una herramienta de calibración.
 
 ## Enfoque y verificación
 
-- Escala de grises QQVGA (160 × 120) y un framebuffer en PSRAM. Cada captura
-  útil ocupa 18,75 KiB. El detector usa más memoria para sus temporales.
-- Detección priorizada en ambos núcleos a 240 MHz. Los contornos se buscan a
-  aproximadamente 106 × 80 para reducir el uso de PSRAM. El ajuste de bordes y la lectura de
-  las celdas usan el fotograma original de 160 × 120. En diccionarios con distancia de Hamming mínima de
-  al menos 3, se puede corregir una celda mal leída.
+- La captura utiliza un framebuffer en PSRAM. Cada imagen ocupa 18,75 KiB en 160×120 y 75 KiB en 320×240. El detector refina los bordes y lee las celdas en la imagen de captura.
 - La corrección de lente opera sobre las esquinas. Cuando hay distorsión,
   se recalcula la homografía antes de estimar la pose.
 - Se comparan las poses candidatas por RMS de reproyección, descartando
